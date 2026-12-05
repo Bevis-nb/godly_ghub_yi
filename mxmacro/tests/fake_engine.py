@@ -53,6 +53,21 @@ class FakeEngine:
     def calibrate(self):
         return 0
 
+    # ---- 通道探测（模拟测试用） ----
+    probe_results = None            # {channel: (ok, msg)}，None = 全都能用
+    dll_paths = {"logitech": "", "yjs": ""}
+
+    def probe_channel(self, channel, logitech_dll="", yjs_dll="", yjs_port=1):
+        self.calls.append(("probe_channel", (channel, logitech_dll, yjs_dll, yjs_port), {}))
+        if self.probe_results is not None:
+            return self.probe_results.get(channel, (False, "假引擎：未配置"))
+        return True, "假引擎：可用"
+
+    def last_error(self):
+        return self._last_error
+
+    _last_error = ""
+
     def start(self):
         pass
 

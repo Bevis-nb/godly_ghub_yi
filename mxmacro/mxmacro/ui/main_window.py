@@ -26,6 +26,14 @@ from ..trigger import ActionType, Binding, Gesture, TriggerManager, is_mouse_bin
 from .theme import QSS, ACCENT, BORDER, ERR, OK, PANEL, TEXT, TEXT_DIM, WARN
 from .widgets import HotkeyBox, LabeledSlider, LogView, StatusDot, TitleBar
 
+try:                                    # Windows 下的坐标结构；其它平台单测时不需要
+    import ctypes
+
+    class _POINT(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+except Exception:                       # noqa: BLE001
+    _POINT = None
+
 
 CHANNEL_ITEMS = [
     ("自动（硬件优先，失败回退系统）", CH_AUTO),
@@ -68,6 +76,7 @@ class MainWindow(QMainWindow):
         self.recording_marker = 0
         self._really_quit = False
         self._ui_ready = False
+        self._dll_found = {}
         
         self.setWindowTitle("MX Macro")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
@@ -87,6 +96,16 @@ class MainWindow(QMainWindow):
 
         engine.set_logger(lambda lvl, msg: self.log(msg, lvl))
         self._ui_ready = True
+        try:
+            from ..dll_locator import find_logitech, find_yjs
+            lp = getattr(engine, "dll_paths", {}).get("logitech") or find_logitech() or ""
+            yp = getattr(engine, "dll_paths", {}).get("yjs") or find_yjs() or ""
+            self.edit_logi_dll.setText(lp)
+            self.edit_yjs_dll.setText(yp)
+            self.log(f"驱动 DLL：罗技={lp or '未找到'} | 易键鼠={yp or '未找到'}", 
+                     3 if (lp and yp) else 2)
+        except Exception:
+            pass
         self.log(f"引擎 v{engine.version} 就绪 · 通道 {CHANNEL_NAMES.get(engine.active_channel, '?')}", 3)
 
     # ==================================================================== UI
@@ -211,6 +230,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         self.lbl_ch_state = QLabel("—")
         self.lbl_ch_state.setStyleSheet(f"color:{TEXT_DIM}; font-size:11px;")
+        self.lbl_ch_state.setWordWrap(True)
         row.addWidget(self.lbl_ch_state, 1)
         self.btn_calib = QPushButton("校准")
         self.btn_calib.setFixedWidth(56)
@@ -218,6 +238,15 @@ class MainWindow(QMainWindow):
         self.btn_calib.clicked.connect(self._calibrate)
         row.addWidget(self.btn_calib)
         lay.addLayout(row)
+
+        self.btn_selftest = QPushButton("🧪 模拟测试（真的驱动鼠标走一段）")
+        self.btn_selftest.setObjectName("Ghost")
+        self.btn_selftest.setToolTip(
+            "用当前选中的通道让鼠标画一个方框，再用系统坐标核对实际位移。\n"
+            "不确认就不移动——会先弹窗告诉你将做什么。"
+        )
+        self.btn_selftest.clicked.connect(self.run_sim_test)
+        lay.addWidget(self.btn_selftest)
         return g
 
     # ---------------------------------------------------------------- 宏播放
@@ -766,6 +795,26 @@ class MainWindow(QMainWindow):
         gl.addWidget(self.spin_rd_max, 2, 3)
         outer.addWidget(gen)
 
+        # 驱动 DLL 路径
+        dllg = QGroupBox("🔧 硬件驱动 DLL（用不了先看这里）")
+        dg = QGridLayout(dllg)
+        dg.setContentsMargins(12, 10, 12, 12)
+        dg.setSpacing(8)
+
+        self.edit_logi_dll, row0 = self._dll_row(dg, 0, "罗技 km_lj.dll", "logitech")
+        self.edit_yjs_dll, row1 = self._dll_row(dg, 1, "易键鼠 msdk64.dll", "yjs")
+
+        probe_row = QHBoxLayout()
+        self.btn_probe = QPushButton("🔍 探测两个硬件通道")
+        self.btn_probe.clicked.connect(self._probe_all)
+        probe_row.addWidget(self.btn_probe)
+        self.lbl_probe = QLabel("—")
+        self.lbl_probe.setStyleSheet(f"color:{TEXT_DIM}; font-size:11px;")
+        self.lbl_probe.setWordWrap(True)
+        probe_row.addWidget(self.lbl_probe, 1)
+        dg.addLayout(probe_row, 2, 0, 1, 4)
+        outer.addWidget(dllg)
+
         # 速度补偿
         sp = QGroupBox("🎯 位移补偿（不同 DPI / 灵敏度下让宏移动距离一致）")
         sl = QVBoxLayout(sp)
@@ -868,11 +917,17 @@ class MainWindow(QMainWindow):
             v = st.get(key, 0.0)
             getattr(self, f"perf_{obj}").setText(
                 f"{v * 1000:.1f} µs" if v < 1 else f"{v / 1000:.2f} ms")
-        # 通道可用性
+        # 通道可用性（顺便标出 DLL 是否找到，这是"驱动用不了"最常见的原因）
+        # 只在第一次算，避免状态栏每次刷新都扫磁盘
+        if not self._dll_found:
+            from ..dll_locator import find_logitech, find_yjs
+            self._dll_found = {"logitech": find_logitech(), "yjs": find_yjs()}
+        paths = self._dll_found
         parts = []
-        for val in (CH_LOGITECH, CH_YJS):
+        for val, key in ((CH_LOGITECH, "logitech"), (CH_YJS, "yjs")):
             ok = self.engine.channel_available(val)
-            parts.append(f"{CHANNEL_NAMES[val]}: {'✓' if ok else '✗'}")
+            found = "✓" if paths[key] else "✗"
+            parts.append(f"{CHANNEL_NAMES[val]} 可用:{'✓' if ok else '✗'} DLL:{found}")
         self.lbl_ch_state.setText("  ".join(parts))
 
     def _refresh_recording(self):
@@ -898,6 +953,125 @@ class MainWindow(QMainWindow):
                 self.log(f"⚠️ 请求的通道不可用，已回退到 {CHANNEL_NAMES.get(actual, actual)}", 2)
         except EngineError as e:
             self.log(str(e), 0)
+
+    # ---------------------------------------------------------------- 自检 / 模拟测试
+    def run_sim_test(self):
+        """用当前选中的通道真的驱动鼠标画一个方框，再用系统坐标核对位移。
+
+        这是唯一能证明"驱动真的能用"的测试：
+          * 通道不可用 → 直接给出中文原因（DLL 没找到 / 驱动没装 / 盒子没插）
+          * 通道可用   → 画方框，并逐边核对实际位移与指令位移
+        """
+        idx = self.combo_channel.currentIndex()
+        channel = self.combo_channel.itemData(idx)
+
+        # 先探测，别让用户以为"点了没反应"
+        ok, msg = (True, "")
+        try:
+            ok, msg = self.engine.probe_channel(channel)
+        except Exception as e:      # noqa: BLE001
+            ok, msg = False, str(e)
+
+        ch_name = CHANNEL_NAMES.get(channel, str(channel))
+        if not ok:
+            QMessageBox.warning(
+                self, "通道不可用",
+                f"通道「{ch_name}」初始化失败：\n\n{msg}\n\n"
+                "可以这样排查：\n"
+                "  1. 「设置」页确认 DLL 路径（会自动搜索 driver/ 目录）\n"
+                "  2. 罗技：装并运行 G HUB / LGS\n"
+                "  3. 易键鼠：插好盒子，端口号从 1 开始试\n"
+                "  4. 位数要对：64 位 Python 用 msdk64.dll / km_lj.dll\n"
+                "  5. 换「系统 API」通道，先用它验证宏本身是好的",
+            )
+            self.log(f"模拟测试中止：通道 {ch_name} 不可用 —— {msg}", 0)
+            return
+
+        size = 80
+        r = QMessageBox.question(
+            self, "开始模拟测试",
+            f"将使用通道「{ch_name}」让鼠标相对移动，画一个 {size}×{size} 的方框：\n\n"
+            "  右 → 下 → 左 → 上（最后回到起点）\n\n"
+            "鼠标会被真的移动。请确认没有正在进行的游戏/全屏程序。",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if r != QMessageBox.Yes:
+            return
+
+        # 切换通道（以实际生效为准）
+        try:
+            actual = self.engine.set_channel(channel)
+        except Exception as e:      # noqa: BLE001
+            QMessageBox.warning(self, "切换通道失败", str(e))
+            return
+        if channel != CH_AUTO and actual != channel:
+            QMessageBox.warning(
+                self, "通道没有生效",
+                f"请求「{ch_name}」，实际生效的是"
+                f"「{CHANNEL_NAMES.get(actual, actual)}」。\n\n"
+                f"原因：{self.engine.last_error() or '驱动初始化失败'}",
+            )
+            return
+
+        def cursor():
+            p = _POINT()
+            ctypes.windll.user32.GetCursorPos(ctypes.byref(p))  # noqa: F821
+            return p.x, p.y
+
+        rows, moved_total = self._draw_test_box(cursor, size)
+        for name, exp, got, mark in rows:
+            self.log(f"模拟测试 {name}移：期望 {exp} 实测 {got} "
+                     f"{'OK' if mark == '✓' else '偏差'}", 3 if mark == "✓" else 2)
+
+        # 结果汇总
+        all_ok = all(r[3] == "✓" for r in rows)
+        lines = [f"通道：{ch_name}",
+                 f"实际生效：{CHANNEL_NAMES.get(actual, actual)}", ""]
+        lines.append(f"{'方向':<4}{'期望':<14}{'实测':<14}{'结果'}")
+        for name, exp, got, mark in rows:
+            lines.append(f"{name:<4}{str(exp):<14}{str(got):<14}{mark}")
+        lines.append("")
+        if all_ok:
+            lines.append(f"✅ 四边全部命中，累计移动 {moved_total} 像素。该通道可以正常驱动鼠标。")
+        elif moved_total == 0:
+            lines.append("❌ 鼠标完全没有移动。通道初始化成功但注入无效：")
+            lines.append("   · 罗技：确认 G HUB 正在运行，且鼠标是罗技设备")
+            lines.append("   · 易键鼠：确认盒子插在 USB 上、端口号正确、游戏/桌面已切回")
+            lines.append("   · 也可能是数值太小被系统加速吃掉，试试把下面的倍率调大")
+        else:
+            lines.append("⚠️ 能移动但位移不精确。常见原因：")
+            lines.append("   · 硬件通道 1 单位 ≠ 1 像素 → 用「校准」或设置页 X/Y 倍率修正")
+            lines.append("   · 系统鼠标加速（增强指针精度）会非线性放大位移")
+            lines.append("   · 易键鼠如果纵向反了，把 Y 倍率设成负数")
+
+        self.log("\n".join(lines), 3 if all_ok else 0)
+        QMessageBox.information(
+            self, "模拟测试结果" + ("（通过）" if all_ok else "（有问题）"), "\n".join(lines)
+        )
+
+    def _draw_test_box(self, cursor, size=80, settle=6):
+        """让鼠标画一个方框，逐边用坐标核对。返回 (rows, 累计移动像素)。
+
+        抽成独立方法是为了能在 Linux/无鼠标环境里用假 cursor 单测。
+        settle 为每边最多等几个 10ms 片，给硬件通道留生效时间。
+        """
+        legs = [("右", size, 0), ("下", 0, size), ("左", -size, 0), ("上", 0, -size)]
+        rows, moved_total = [], 0
+        for name, dx, dy in legs:
+            x0, y0 = cursor()
+            self.engine.move_r(dx, dy)
+            for _ in range(settle):
+                time.sleep(0.01)
+                if cursor() != (x0, y0):
+                    break
+            time.sleep(0.02)
+            x1, y1 = cursor()
+            got = (x1 - x0, y1 - y0)
+            expect = (dx, dy)
+            mark = "✓" if got == expect else "✗"
+            moved_total += abs(got[0]) + abs(got[1])
+            rows.append((name, expect, got, mark))
+        return rows, moved_total
 
     def _calibrate(self):
         try:
@@ -1412,6 +1586,70 @@ class MainWindow(QMainWindow):
             self.profile.random_delay_max_us = self.spin_rd_max.value()
         except Exception as e:
             self.log(f"应用设置失败：{e}", 0)
+
+    # ---------------------------------------------------------------- DLL 路径
+    def _dll_row(self, grid: QGridLayout, row: int, label: str, key: str):
+        grid.addWidget(QLabel(label), row, 0)
+        edit = QLineEdit()
+        edit.setPlaceholderText("留空 = 自动搜索 native/prebuilt、driver/ 等目录")
+        edit.editingFinished.connect(self._on_dll_path_edited)
+        grid.addWidget(edit, row, 1)
+        btn = QPushButton("浏览…")
+        btn.setFixedWidth(64)
+
+        def browse():
+            start = os.path.dirname(edit.text()) if edit.text() else \
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            path, _ = QFileDialog.getOpenFileName(self, "选择驱动 DLL", start, "DLL (*.dll)")
+            if path:
+                edit.setText(path)
+                self._on_dll_path_edited()
+
+        btn.clicked.connect(browse)
+        grid.addWidget(btn, row, 2)
+        return edit, row
+
+    def _on_dll_path_edited(self):
+        lg = self.edit_logi_dll.text().strip()
+        yj = self.edit_yjs_dll.text().strip()
+        try:
+            cfg = self.engine.get_config()
+            if lg:
+                cfg.logitech_dll = lg.encode("utf-8")
+                self.engine.dll_paths["logitech"] = lg
+            if yj:
+                cfg.yjs_dll = yj.encode("utf-8")
+                self.engine.dll_paths["yjs"] = yj
+            self.engine.set_config(cfg)
+            self.log(f"驱动路径已设置：罗技={lg or '自动'} 易键鼠={yj or '自动'}", 3)
+        except Exception as e:      # noqa: BLE001
+            self.log(f"设置驱动路径失败：{e}", 0)
+
+    def _probe_all(self):
+        from ..dll_locator import find_logitech, find_yjs
+        lg_path = self.edit_logi_dll.text().strip() or find_logitech() or ""
+        yj_path = self.edit_yjs_dll.text().strip() or find_yjs() or ""
+        self.edit_logi_dll.setText(lg_path)
+        self.edit_yjs_dll.setText(yj_path)
+        self._on_dll_path_edited()
+
+        parts = []
+        for ch, path in ((CH_LOGITECH, lg_path), (CH_YJS, yj_path)):
+            name = CHANNEL_NAMES[ch]
+            if not path:
+                parts.append(f"{name}：✗ 没找到 DLL")
+                continue
+            try:
+                ok, msg = self.engine.probe_channel(ch, lg_path, yj_path,
+                                                    self.spin_yjs_port.value())
+            except Exception as e:      # noqa: BLE001
+                ok, msg = False, str(e)
+            parts.append(f"{name}：{'✓ 可用' if ok else '✗ ' + msg}")
+
+        text = "  |  ".join(parts)
+        self.lbl_probe.setText(text)
+        self._dll_found = {}            # 让状态栏下次刷新重新判断
+        self.log("探测结果：" + text, 3 if all("✓" in p for p in parts) else 0)
 
     def _add_window_rule(self):
         r = self.table_win.rowCount()

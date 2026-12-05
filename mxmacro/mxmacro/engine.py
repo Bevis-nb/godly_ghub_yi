@@ -182,6 +182,7 @@ class MxEngine:
         self._log_cb = None
         self._on_log = None
         self._started = False
+        self.dll_paths = {"logitech": "", "yjs": ""}
         if auto_init:
             self.start()
 
@@ -198,14 +199,26 @@ class MxEngine:
         path = os.path.join(dll_dir, name)
         if not os.path.exists(path):
             raise EngineUnavailable(f"找不到引擎: {path}")
-        # 依赖同目录的硬件驱动 DLL
-        if hasattr(os, "add_dll_directory"):
-            try:
-                os.add_dll_directory(dll_dir)
-            except OSError:
-                pass
-        old = os.environ.get("PATH", "")
-        os.environ["PATH"] = dll_dir + os.pathsep + old
+        # 依赖同目录的硬件驱动 DLL：把 native/prebuilt 以及找到的 driver 目录
+        # 都加进 DLL 搜索路径，否则 km_lj.dll / msdk64.dll 会加载失败
+        search_dirs = [dll_dir]
+        try:
+            from .dll_locator import candidate_dirs, find_logitech, find_yjs
+            search_dirs += candidate_dirs()
+            for p in (find_logitech(), find_yjs()):
+                if p:
+                    d = os.path.dirname(p)
+                    if d not in search_dirs:
+                        search_dirs.append(d)
+        except Exception:
+            pass
+        for d in search_dirs:
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(d)
+                except OSError:
+                    pass
+        os.environ["PATH"] = os.pathsep.join(search_dirs) + os.pathsep + os.environ.get("PATH", "")
         try:
             return ctypes.WinDLL(path)
         except OSError as e:
@@ -222,6 +235,8 @@ class MxEngine:
             "mx_set_config": (c_int, [POINTER(MxConfig)]),
             "mx_set_channel": (c_int, [c_int]),
             "mx_channel_state": (c_int, [c_int]),
+            "mx_last_error": (c_char_p, []),
+            "mx_probe_channel": (c_int, [c_int, c_char_p, c_char_p, c_int]),
             "mx_calibrate": (c_int, []),
             "mx_hook_start": (c_int, []),
             "mx_hook_stop": (c_int, []),
@@ -307,6 +322,30 @@ class MxEngine:
             return
         self._check(self._dll.mx_init(), "mx_init")
         self._started = True
+        self._apply_dll_paths()
+
+    def _apply_dll_paths(self):
+        """把自动找到的驱动 DLL 绝对路径写进引擎配置（写的是 UTF-8 字节）"""
+        try:
+            from .dll_locator import find_logitech, find_yjs
+        except Exception:
+            return
+        cfg = self.get_config()
+        changed = False
+        for key, finder in (("logitech", find_logitech), ("yjs", find_yjs)):
+            path = finder()
+            if path:
+                self.dll_paths[key] = path
+                changed = True
+        if not changed:
+            return
+        try:
+            buf = self._dll
+            cfg.logitech_dll = self.dll_paths["logitech"].encode("utf-8") or cfg.logitech_dll
+            cfg.yjs_dll = self.dll_paths["yjs"].encode("utf-8") or cfg.yjs_dll
+            self.set_config(cfg)
+        except Exception:
+            pass
 
     def stop(self):
         if not self._started:
@@ -343,6 +382,31 @@ class MxEngine:
 
     def calibrate(self):
         return self._check(self._dll.mx_calibrate(), "mx_calibrate")
+
+    # ---------- 诊断 ----------
+    def last_error(self) -> str:
+        raw = self._dll.mx_last_error()
+        return raw.decode("utf-8", "replace") if raw else ""
+
+    def probe_channel(self, channel: int, logitech_dll: str = "", yjs_dll: str = "",
+                      yjs_port: int = 1):
+        """返回 (ok: bool, message: str)。
+
+        ok=True 表示这个通道能真正初始化；False 时 message 是中文原因。
+        系统 API 通道不需要探测，直接返回 True。
+        """
+        lg = (logitech_dll or getattr(self, "dll_paths", {}).get("logitech", "")) or ""
+        yj = (yjs_dll or getattr(self, "dll_paths", {}).get("yjs", "")) or ""
+        rc = self._dll.mx_probe_channel(
+            int(channel), lg.encode("utf-8") if lg else None,
+            yj.encode("utf-8") if yj else None, int(yjs_port),
+        )
+        if rc == -1:
+            return True, "系统 API 通道无需探测"
+        if rc == 1:
+            return True, "驱动可用"
+        msg = self.last_error() or "未知原因"
+        return False, msg
 
     @property
     def active_channel(self) -> int:

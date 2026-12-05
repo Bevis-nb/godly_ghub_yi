@@ -9,8 +9,10 @@ sys.path.insert(0, os.path.dirname(HERE))
 import test_script  # noqa: E402
 import test_trigger  # noqa: E402
 import test_ui  # noqa: E402
+import test_selftest  # noqa: E402
 
-MODULES = [("脚本引擎", test_script), ("触发器", test_trigger), ("界面", test_ui)]
+MODULES = [("脚本引擎", test_script), ("触发器", test_trigger), ("界面", test_ui),
+           ("通道自检", test_selftest)]
 
 
 def main():

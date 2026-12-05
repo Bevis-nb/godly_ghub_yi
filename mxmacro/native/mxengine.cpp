@@ -218,6 +218,13 @@ struct IChannel {
     virtual const char* Name() const = 0;
     // 该通道是否提供硬件级键盘（否则键盘走 SendInput）
     virtual bool HasKeyboard() const { return false; }
+    // 初始化失败原因（给 UI 显示，别让用户对着"不可用"猜）
+    const char* LastError() const { return last_error_.c_str(); }
+    const char* DllPath() const { return dll_path_.c_str(); }
+
+protected:
+    std::string last_error_;
+    std::string dll_path_;
 };
 
 // ---------------------------------------------------------------- SendInput
@@ -225,6 +232,7 @@ class SendInputChannel : public IChannel {
 public:
     bool Init(const MxConfig&) override {
         ok_ = true;
+        last_error_.clear();
         return true;
     }
     bool Ok() const override { return ok_; }
@@ -319,13 +327,33 @@ public:
     bool Init(const MxConfig& cfg) override {
         Close();
         const char* dll = cfg.logitech_dll[0] ? cfg.logitech_dll : "km_lj.dll";
+        dll_path_ = dll;
         wchar_t w[MAX_PATH * 2] = {0};
         MultiByteToWideChar(CP_UTF8, 0, dll, -1, w, MAX_PATH * 2 - 1);
-        hmod_ = LoadLibraryW(w);
-        if (!hmod_) {
-            Log(2, "[logitech] LoadLibrary 失败：%s", dll);
+
+        // 先看文件在不在，好给出"路径错了"还是"驱动没装"的明确结论
+        DWORD attr = GetFileAttributesW(w);
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+            last_error_ = "找不到 km_lj.dll（路径：" + std::string(dll) + "）";
+            Log(0, "[logitech] %s", last_error_.c_str());
             return false;
         }
+
+        // 用完整路径加载，避免 PATH 里被别的同名 DLL 抢先
+        hmod_ = LoadLibraryW(w);
+        if (!hmod_) {
+            hmod_ = LoadLibraryW(w);
+        }
+        if (!hmod_) {
+            DWORD err = GetLastError();
+            char buf[256];
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE,
+                        "LoadLibrary 失败（错误码 %lu），可能缺依赖或位数不匹配（32/64 位）", err);
+            last_error_ = buf;
+            Log(0, "[logitech] %s", last_error_.c_str());
+            return false;
+        }
+
         device_open_ = (int (*)())GetProcAddress(hmod_, "device_open");
         device_close_ = (int (*)())GetProcAddress(hmod_, "device_close");
         mouse_down_ = (void (*)(int))GetProcAddress(hmod_, "mouse_down");
@@ -333,12 +361,25 @@ public:
         move_r_ = (void (*)(int, int, int))GetProcAddress(hmod_, "moveR");
         if (!move_r_) move_r_ = (void (*)(int, int, int))GetProcAddress(hmod_, "mover");
         if (!device_open_ || !mouse_down_ || !move_r_) {
-            Log(2, "[logitech] 导出函数缺失，非 km_lj.dll？");
+            last_error_ = "km_lj.dll 里找不到 device_open / mouse_down / moveR 导出"
+                          "（这个 DLL 可能不是罗技那个版本）";
+            Log(0, "[logitech] %s", last_error_.c_str());
             Close();
             return false;
         }
-        ok_ = device_open_() == 1;
-        if (!ok_) Log(2, "[logitech] device_open 失败（G HUB / LGS 未安装或未运行）");
+
+        int rc = device_open_();
+        ok_ = (rc == 1);
+        if (!ok_) {
+            char buf[192];
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE,
+                        "device_open 返回 %d：G HUB / LGS 未安装、未运行，或鼠标不是罗技设备", rc);
+            last_error_ = buf;
+            Log(0, "[logitech] %s", last_error_.c_str());
+        } else {
+            last_error_.clear();
+            Log(1, "[logitech] 驱动已连接：%s", dll);
+        }
         return ok_;
     }
 
@@ -427,12 +468,27 @@ class YjsChannel : public IChannel {
 public:
     bool Init(const MxConfig& cfg) override {
         Close();
-        const char* dll = cfg.yjs_dll[0] ? cfg.yjs_dll : "msdk64.dll";
+        // 32 位进程要用 msdk32.dll
+        const char* dll = cfg.yjs_dll[0] ? cfg.yjs_dll
+                                         : (sizeof(void*) == 8 ? "msdk64.dll" : "msdk32.dll");
+        dll_path_ = dll;
         wchar_t w[MAX_PATH * 2] = {0};
         MultiByteToWideChar(CP_UTF8, 0, dll, -1, w, MAX_PATH * 2 - 1);
+
+        if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) {
+            last_error_ = "找不到 " + std::string(dll) + "（路径：" + dll + "）";
+            Log(0, "[yjs] %s", last_error_.c_str());
+            return false;
+        }
+
         hmod_ = LoadLibraryW(w);
         if (!hmod_) {
-            Log(2, "[yjs] LoadLibrary 失败：%s", dll);
+            DWORD err = GetLastError();
+            char buf[256];
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE,
+                        "LoadLibrary 失败（错误码 %lu），位数是否匹配？", err);
+            last_error_ = buf;
+            Log(0, "[yjs] %s", last_error_.c_str());
             return false;
         }
         M_Open = (void* (*)(int))GetProcAddress(hmod_, "M_Open");
@@ -452,15 +508,23 @@ public:
         M_ReleaseKey = (int (*)(void*))GetProcAddress(hmod_, "M_ReleaseAllKey");
         M_ResUsed = (int (*)(void*, int, int))GetProcAddress(hmod_, "M_ResolutionUsed");
         if (!M_Open || !M_MoveR) {
-            Log(2, "[yjs] 导出函数缺失，非 msdk64.dll？");
+            last_error_ = std::string(dll) + " 里找不到 M_Open / M_MoveR 导出";
+            Log(0, "[yjs] %s", last_error_.c_str());
             Close();
             return false;
         }
-        handle_ = M_Open(cfg.yjs_port > 0 ? cfg.yjs_port : 1);
+        int port = cfg.yjs_port > 0 ? cfg.yjs_port : 1;
+        handle_ = M_Open(port);
         if (!handle_) {
-            Log(2, "[yjs] M_Open 失败：未插盒子 / 端口号不对");
+            char buf[192];
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE,
+                        "M_Open(%d) 返回空：盒子没插好 / 驱动未安装 / 端口号不对", port);
+            last_error_ = buf;
+            Log(0, "[yjs] %s", last_error_.c_str());
             return false;
         }
+        last_error_.clear();
+        Log(1, "[yjs] 驱动已连接：端口 %d", port);
         if (M_ResUsed) {
             M_ResUsed(handle_, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         }
@@ -626,6 +690,7 @@ struct Engine {
 };
 
 Engine g_eng;
+std::string g_last_request_error;   // 最近一次通道切换 / 自检的失败原因
 
 // 获取当前通道（无锁快照指针；通道对象在 shutdown 前不销毁）
 IChannel* ActiveChannel() {
@@ -1214,8 +1279,12 @@ MXAPI int mx_set_channel(int channel) {
         IChannel* want = g_eng.channels[channel];
         // 请求的通道初始化失败时回退，避免"看起来切成功但实际没输出"
         resolved = (want && want->Ok()) ? channel : ResolveChannel(cfg);
-        if (resolved != channel)
-            Log(2, "[engine] 通道 %d 不可用，回退到 %d", channel, resolved);
+        if (resolved != channel) {
+            Log(2, "[engine] 通道 %d 不可用（%s），回退到 %d", channel,
+                want ? want->LastError() : "未初始化", resolved);
+        }
+        g_last_request_error.clear();
+        if (resolved != channel && want) g_last_request_error = want->LastError();
     }
     g_eng.active_channel.store(resolved);
     Log(1, "[engine] 通道请求=%d 实际=%d", channel, resolved);
@@ -1237,6 +1306,42 @@ MXAPI int mx_channel_state(int channel) {
 }
 
 // 校准：让硬件通道相对移动 100 单位，用系统坐标测实际位移，算出换算系数
+MXAPI const char* mx_last_error(void) {
+    return g_last_request_error.c_str();
+}
+
+// 自检：不依赖全局配置，直接用给定 DLL 路径试初始化指定通道。
+// 返回 1 表示可用；0 不可用（原因见 mx_last_error）；
+// -1 表示该通道不需要自检（系统 API）。
+MXAPI int mx_probe_channel(int channel, const char* logitech_dll, const char* yjs_dll, int yjs_port) {
+    g_last_request_error.clear();
+    if (channel == MX_CH_SENDINPUT) return -1;
+    if (channel == MX_CH_AUTO) {
+        int r1 = mx_probe_channel(MX_CH_LOGITECH, logitech_dll, yjs_dll, yjs_port);
+        if (r1 == 1) return 1;
+        std::string e1 = g_last_request_error;
+        int r2 = mx_probe_channel(MX_CH_YJS, logitech_dll, yjs_dll, yjs_port);
+        if (r2 == 1) return 1;
+        g_last_request_error = std::string("罗技：") + e1 + "；易键鼠：" + g_last_request_error;
+        return 0;
+    }
+
+    MxConfig cfg;
+    mx_get_config(&cfg);
+    if (logitech_dll && logitech_dll[0])
+        strncpy_s(cfg.logitech_dll, logitech_dll, _TRUNCATE);
+    if (yjs_dll && yjs_dll[0])
+        strncpy_s(cfg.yjs_dll, yjs_dll, _TRUNCATE);
+    if (yjs_port > 0) cfg.yjs_port = yjs_port;
+
+    IChannel* ch = MakeChannel(channel);
+    bool ok = ch->Init(cfg);
+    if (!ok) g_last_request_error = ch->LastError();
+    ch->Close();
+    delete ch;
+    return ok ? 1 : 0;
+}
+
 MXAPI int mx_calibrate(void) {
     POINT p0, p1;
     int idx = g_eng.active_channel.load();

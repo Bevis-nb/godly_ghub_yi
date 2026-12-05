@@ -137,6 +137,10 @@ MXAPI int  mx_get_config(MxConfig* out);
 MXAPI int  mx_set_config(const MxConfig* cfg);
 MXAPI int  mx_set_channel(int channel);              // 热切换通道
 MXAPI int  mx_channel_state(int channel);            // 1=可用 0=不可用
+MXAPI const char* mx_last_error(void);               // 最近一次失败原因（中文）
+// 自检：用指定 DLL 路径试初始化某通道。1=可用 0=不可用 -1=无需自检
+MXAPI int  mx_probe_channel(int channel, const char* logitech_dll,
+                            const char* yjs_dll, int yjs_port);
 MXAPI int  mx_calibrate(void);                       // 硬件通道坐标校准
 
 // ---------------------------------------------------------------- 钩子
