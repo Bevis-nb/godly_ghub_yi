@@ -49,11 +49,14 @@
 需要 **Windows 10/11 x64** + **Python 3.9+**。
 
 ```bash
+git clone https://github.com/Bevis-nb/mxmacro.git
+cd mxmacro
 pip install PySide6
 python main.py
 ```
 
-`native/prebuilt/` 里已经放了编译好的 `mxengine64.dll` / `mxengine32.dll`，开箱即用。
+`native/prebuilt/` 里已经放了编译好的 `mxengine64.dll` / `mxengine32.dll`，
+`driver/` 里放了 `km_lj.dll` / `msdk32.dll` / `msdk64.dll`，开箱即用。
 想自己编：`native\build.bat`（MSVC）或 `native/build.sh`（zig 交叉编译，无需装 VS）。
 
 ### 权限
@@ -72,6 +75,9 @@ python main.py
 
 切到硬件通道后点「校准」，引擎会移动 100 单位并实测系统位移，算出换算系数，
 让不同 DPI / 灵敏度下宏的移动距离保持一致。设置页还有 X/Y 独立倍率可以手调。
+
+**不确定驱动能不能用？** 「通道」页点 **🧪 模拟测试**，它会真的用选中通道把鼠标
+画一个方框并用系统坐标核对，见下方「通道自检」。
 
 ## 用法
 
@@ -153,9 +159,11 @@ mxmacro/
 │   ├── osd.py                  屏上提示浮层
 │   ├── tray.py                 托盘
 │   ├── keys.py                 VK 码表 / 事件描述
+│   ├── dll_locator.py          驱动 DLL 自动定位
 │   └── ui/                     主窗口、控件、主题
+├── driver/                     厂商驱动 DLL（km_lj / msdk32 / msdk64）
 ├── native/
-│   ├── mxengine.h              C ABI 头文件（50 个导出函数）
+│   ├── mxengine.h              C ABI 头文件（52 个导出函数）
 │   ├── mxengine.cpp            引擎实现（~1500 行）
 │   ├── build.bat / build.sh    构建脚本
 │   └── prebuilt/               预编译 DLL

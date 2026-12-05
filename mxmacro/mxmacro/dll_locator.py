@@ -18,9 +18,11 @@ YJS_NAMES_64 = ("msdk64.dll",)
 YJS_NAMES_32 = ("msdk32.dll",)
 
 _PKG_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_DIR = os.path.dirname(_PKG_DIR)                 # mxmacro/
+PROJECT_DIR = os.path.dirname(_PKG_DIR)                 # 仓库根（含 main.py 的目录）
 NATIVE_PREBUILT = os.path.join(PROJECT_DIR, "native", "prebuilt")
-REPO_ROOT = os.path.dirname(PROJECT_DIR)                # 主仓库根目录
+REPO_ROOT = PROJECT_DIR                                 # 单仓库布局：包目录就是仓库根
+# 兼容旧布局（mxmacro/ 曾经嵌在别的仓库里，驱动 DLL 放在上一级 driver/）
+_PARENT_DIR = os.path.dirname(PROJECT_DIR)
 
 
 def candidate_dirs() -> list[str]:
@@ -29,8 +31,9 @@ def candidate_dirs() -> list[str]:
         NATIVE_PREBUILT,                                  # 打包时把驱动放这里最省事
         os.path.join(PROJECT_DIR, "native"),
         os.path.join(PROJECT_DIR, "driver"),
-        os.path.join(REPO_ROOT, "driver"),                # 主仓库的 driver/
+        os.path.join(REPO_ROOT, "driver"),                # 仓库根的 driver/
         os.path.join(REPO_ROOT, "gg"),
+        os.path.join(_PARENT_DIR, "driver"),              # 旧布局：上一级仓库的 driver/
     ]
     # 当前工作目录 + 可执行文件目录（打包成 exe 时会用到）
     dirs.append(os.getcwd())

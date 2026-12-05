@@ -16,8 +16,8 @@ from mxmacro.engine import CH_AUTO, CH_LOGITECH, CH_SENDINPUT, CH_YJS  # noqa: E
 
 
 # ---------------------------------------------------------------- DLL 定位
-def test_locator_finds_repo_driver_dlls():
-    """主仓库 driver/ 下的两个 DLL 必须能被自动找到（这是"用不了"的头号原因）"""
+def test_locator_finds_bundled_driver_dlls():
+    """仓库自带 driver/ 下的两个 DLL 必须能被自动找到（这是"用不了"的头号原因）"""
     lg = dll_locator.find_logitech()
     yj = dll_locator.find_yjs()
     assert lg and os.path.isfile(lg), f"没找到 km_lj.dll: {lg}"
@@ -26,10 +26,21 @@ def test_locator_finds_repo_driver_dlls():
     assert yj.endswith(("msdk64.dll", "msdk32.dll"))
 
 
+def test_bundled_driver_dir_is_in_repo():
+    """driver/ 必须在仓库根（PROJECT_DIR）下，打包/迁移仓库时路径才不会断"""
+    d = os.path.join(dll_locator.PROJECT_DIR, "driver")
+    assert os.path.isdir(d), d
+    for name in ("km_lj.dll", "msdk32.dll", "msdk64.dll"):
+        assert os.path.isfile(os.path.join(d, name)), name
+
+
 def test_locator_candidate_dirs_contains_driver():
     dirs = dll_locator.candidate_dirs()
     assert any(d.endswith("driver") for d in dirs), dirs
     assert any("native" in d for d in dirs), dirs
+    # 仓库自己的 driver/ 必须排在旧布局之前
+    own = os.path.join(dll_locator.PROJECT_DIR, "driver")
+    assert own in dirs and dirs.index(own) < len(dirs)
 
 
 def test_locator_extra_dirs_win():
