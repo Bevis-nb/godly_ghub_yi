@@ -18,6 +18,10 @@ import configparser
 from collections import deque
 
 from driver.English_typemod import KMLJ
+from driver.mouse_backend import (
+    MOUSE_DRIVER_OPTIONS, MOUSE_DRIVER_LABELS, DEFAULT_MOUSE_DRIVER,
+    create_mouse_driver, load_mouse_driver_setting, save_mouse_driver_setting,
+)
 from driver.dx_cv import CV, capture_specify_area
 
 
@@ -740,6 +744,10 @@ class AimAssistMainWindow(QMainWindow):
         self.aim_hotkey_vk = AIM_HOTKEY_OPTIONS[self.aim_hotkey_name]
 
         self.stop_event = threading.Event()
+        # ===== 鼠标驱动选择（罗技 / 易键鼠）=====
+        self.mouse_driver_name = load_mouse_driver_setting()
+        self.mouse_status = ''
+        self._mouse_combo_ready = False
         self.mouse_driver = None
         self.smooth_mouse = None
         self.aim_system = SmartAimSystem()
@@ -814,11 +822,46 @@ class AimAssistMainWindow(QMainWindow):
 
     def init_mouse(self):
         try:
-            self.mouse_driver = KMLJ(0)
+            self.mouse_driver = create_mouse_driver(self.mouse_driver_name)
             self.smooth_mouse = SmoothMouse(self.mouse_driver, self.stop_event)
+            self.mouse_status = f'驱动：{MOUSE_DRIVER_LABELS.get(self.mouse_driver_name, self.mouse_driver_name)}'
+            print(f'🖱 {self.mouse_status}')
         except Exception as e:
+            self.mouse_driver = None
+            self.mouse_status = f'驱动初始化失败：{e}'
             print('初始化鼠标驱动失败：' + str(e))
             QMessageBox.critical(self, '错误', '无法初始化鼠标驱动：' + str(e))
+
+    def _on_mouse_driver_changed(self, text):
+        """切换鼠标驱动（罗技 / 易键鼠），立即重建驱动实例"""
+        if not self._mouse_combo_ready:
+            return
+        name = MOUSE_DRIVER_OPTIONS.get(text)
+        if not name or name == self.mouse_driver_name:
+            return
+        # 释放旧驱动
+        try:
+            if self.mouse_driver is not None and hasattr(self.mouse_driver, 'close'):
+                self.mouse_driver.close()
+        except Exception:
+            pass
+        self.mouse_driver_name = name
+        self.mouse_driver = None
+        self.smooth_mouse = None
+        self.init_mouse()
+        save_mouse_driver_setting(name)
+        if hasattr(self, 'mouse_indicator'):
+            ok = self.mouse_driver is not None
+            self.mouse_indicator.setText(
+                ('当前：' if ok else '失败：') +
+                MOUSE_DRIVER_LABELS.get(name, name)
+            )
+            self.mouse_indicator.setStyleSheet(
+                'font-weight: bold; color: %s; padding: 4px;'
+                'background: #1e1e2e; border: 1px solid #45475a;'
+                'border-radius: 4px; font-size: 11px;' % ('#89b4fa' if ok else '#f38ba8')
+            )
+        print(f'🖱 鼠标驱动已切换为：{text}')
 
     def init_detector(self):
         try:
@@ -914,6 +957,37 @@ class AimAssistMainWindow(QMainWindow):
         self.hotkey_combo.currentTextChanged.connect(self._on_hotkey_changed)
         hotkey_lay.addWidget(self.hotkey_combo, stretch=1)
         aim_lay.addLayout(hotkey_lay)
+
+        # ===== 鼠标驱动选择（罗技 / 易键鼠）=====
+        mouse_lay = QHBoxLayout()
+        mouse_title = QLabel('🖱 鼠标驱动：')
+        mouse_title.setMinimumWidth(80)
+        mouse_title.setStyleSheet("color: #89b4fa; font-weight: bold;")
+        mouse_lay.addWidget(mouse_title)
+
+        self.mouse_combo = QComboBox()
+        for label in MOUSE_DRIVER_OPTIONS.keys():
+            self.mouse_combo.addItem(label)
+        self.mouse_combo.setCurrentText(
+            MOUSE_DRIVER_LABELS.get(self.mouse_driver_name,
+                                    MOUSE_DRIVER_LABELS[DEFAULT_MOUSE_DRIVER])
+        )
+        self.mouse_combo.currentTextChanged.connect(self._on_mouse_driver_changed)
+        self._mouse_combo_ready = True
+        mouse_lay.addWidget(self.mouse_combo, stretch=1)
+        aim_lay.addLayout(mouse_lay)
+
+        self.mouse_indicator = QLabel(
+            '驱动：' + MOUSE_DRIVER_LABELS.get(self.mouse_driver_name,
+                                              MOUSE_DRIVER_LABELS[DEFAULT_MOUSE_DRIVER])
+        )
+        self.mouse_indicator.setAlignment(Qt.AlignCenter)
+        self.mouse_indicator.setStyleSheet(
+            'font-weight: bold; color: #89b4fa; padding: 4px;'
+            'background: #1e1e2e; border: 1px solid #45475a;'
+            'border-radius: 4px; font-size: 11px;'
+        )
+        aim_lay.addWidget(self.mouse_indicator)
 
         # 当前热键指示
         self.hotkey_indicator = QLabel(f'当前：{self.aim_hotkey_name}')
@@ -1299,7 +1373,7 @@ class AimAssistMainWindow(QMainWindow):
                                 aim_x, aim_y, curr_w, curr_h
                             )
                             if move_x != 0 or move_y != 0:
-                                self.smooth_mouse.smooth_move(move_x, move_y)
+                                self.smooth_mouse and self.smooth_mouse.smooth_move(move_x, move_y)
 
                             tx, ty = int(top_loc[0]), int(top_loc[1])
                             bx, by = int(bottom_loc[0]), int(bottom_loc[1])
@@ -1488,6 +1562,11 @@ class AimAssistMainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.stop_event.set()
+        try:
+            if self.mouse_driver is not None and hasattr(self.mouse_driver, 'close'):
+                self.mouse_driver.close()
+        except Exception:
+            pass
         try:
             if hasattr(self, 'floating'):
                 self.floating.close()
