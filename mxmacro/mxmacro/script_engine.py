@@ -338,6 +338,13 @@ class Parser:
                 break
             if t.kind == "ID" and t.val in self.KEYWORDS:
                 break
+            # foo(...) 这种带括号的当表达式求值（log(a*2) / call f(1,2)）
+            if t.kind == "ID" and self.peek(1).kind == "OP" and self.peek(1).val == "(":
+                if args:      # 已经吃过裸参数（call f(1) 的 call + f(1)）
+                    args.append(self.parse_expr())
+                    continue
+                args.append(self.parse_expr())
+                continue
             if t.kind == "ID":
                 args.append(Node("ident", t.val, line=t.line))
             elif t.kind == "NUM":
@@ -448,7 +455,10 @@ class Parser:
             e = self.parse_expr()
             self.expect("OP", ")")
             return e
-        self.error(f"表达式里出现意外的 {t.val!r}", t)
+        hint = ""
+        if t.kind == "OP":
+            hint = "（裸词命令的参数只接受单个值；要写表达式请加括号，如 log(a * b + 1)）"
+        self.error(f"表达式里出现意外的 {t.val!r}{hint}", t)
 
 
 # ============================== 执行 =======================================
@@ -630,7 +640,8 @@ class Interpreter:
         elif name == "release":
             eng.release_all()
         elif name in ("log", "print"):
-            self.log(_fmt(_arg(args, 0, "")))
+            # 允许 log(a, b, c) 多参数
+            self.log(" ".join(_fmt(a) for a in args) if len(args) > 1 else _fmt(_arg(args, 0, "")))
         elif name == "call":
             target = str(_arg(args, 0, ""))
             if target in self.funcs:

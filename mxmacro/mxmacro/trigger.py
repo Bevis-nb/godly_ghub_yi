@@ -235,11 +235,14 @@ class TriggerManager(QObject):
     # ---------------------------------------------------------------- 轮询主循环
     def _poll(self):
         t0 = time.perf_counter()
+        now = time.monotonic()
         events = self.engine.poll_events(256)
         if events:
-            now = time.monotonic()
             for ev in events:
                 self._handle(ev, now)
+        if self.enabled:
+            # 没有新事件时也要推进时间轴：按住不动也得能触发长按 / 连发
+            self._advance(now)
             self._run_turbo(now)
         dt = (time.perf_counter() - t0) * 1000.0
         if dt > 0.5:
@@ -257,15 +260,14 @@ class TriggerManager(QObject):
     def _handle(self, ev, now: float):
         if not self.enabled:
             return
+        # 先推进时间：长按 / 连击窗口到点就触发，与"当前这条事件绑没绑"无关
+        self._advance(now)
         key = self._key_of(ev)
         if key is None:
             return
         rules = [b for b in self.bindings if b.key == key]
         if not rules:
             return
-        # 先做一次"该按的都该按了"的时间推进：即使没有新事件进来，
-        # 长按 / 双击窗口也能按时触发（否则只有手动点一下才会判定）
-        self._advance(now)
 
         st = self.states.setdefault(key, _KeyState())
         from .engine import EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_UP
